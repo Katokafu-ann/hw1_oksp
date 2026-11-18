@@ -1,0 +1,491 @@
+<?xml version="1.0" standalone="no"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg version="1.1" width="1200" height="426" onload="init(evt)" viewBox="0 0 1200 426" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:fg="http://github.com/jonhoo/inferno"><!--Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples.--><!--NOTES: --><defs><linearGradient id="background" y1="0" y2="1" x1="0" x2="0"><stop stop-color="#eeeeee" offset="5%"/><stop stop-color="#eeeeb0" offset="95%"/></linearGradient></defs><style type="text/css">
+text { font-family:monospace; font-size:12px }
+#title { text-anchor:middle; font-size:17px; }
+#matched { text-anchor:end; }
+#search { text-anchor:end; opacity:0.1; cursor:pointer; }
+#search:hover, #search.show { opacity:1; }
+#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+#unzoom { cursor:pointer; }
+#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+.hide { display:none; }
+.parent { opacity:0.5; }
+</style><script type="text/ecmascript"><![CDATA[
+        var nametype = 'Function:';
+        var fontsize = 12;
+        var fontwidth = 0.59;
+        var xpad = 10;
+        var inverted = true;
+        var searchcolor = 'rgb(230,0,230)';
+        var fluiddrawing = true;
+        var truncate_text_right = false;
+    ]]><![CDATA["use strict";
+var details, searchbtn, unzoombtn, matchedtxt, svg, searching, frames, known_font_width;
+function init(evt) {
+    details = document.getElementById("details").firstChild;
+    searchbtn = document.getElementById("search");
+    unzoombtn = document.getElementById("unzoom");
+    matchedtxt = document.getElementById("matched");
+    svg = document.getElementsByTagName("svg")[0];
+    frames = document.getElementById("frames");
+    known_font_width = get_monospace_width(frames);
+    total_samples = parseInt(frames.attributes.total_samples.value);
+    searching = 0;
+
+    // Use GET parameters to restore a flamegraph's state.
+    var restore_state = function() {
+        var params = get_params();
+        if (params.x && params.y)
+            zoom(find_group(document.querySelector('[*|x="' + params.x + '"][y="' + params.y + '"]')));
+        if (params.s)
+            search(params.s);
+    };
+
+    if (fluiddrawing) {
+        // Make width dynamic so the SVG fits its parent's width.
+        svg.removeAttribute("width");
+        // Edge requires us to have a viewBox that gets updated with size changes.
+        var isEdge = /Edge\/\d./i.test(navigator.userAgent);
+        if (!isEdge) {
+            svg.removeAttribute("viewBox");
+        }
+        var update_for_width_change = function() {
+            if (isEdge) {
+                svg.attributes.viewBox.value = "0 0 " + svg.width.baseVal.value + " " + svg.height.baseVal.value;
+            }
+
+            // Keep consistent padding on left and right of frames container.
+            frames.attributes.width.value = svg.width.baseVal.value - xpad * 2;
+
+            // Text truncation needs to be adjusted for the current width.
+            update_text_for_elements(frames.children);
+
+            // Keep search elements at a fixed distance from right edge.
+            var svgWidth = svg.width.baseVal.value;
+            searchbtn.attributes.x.value = svgWidth - xpad;
+            matchedtxt.attributes.x.value = svgWidth - xpad;
+        };
+        window.addEventListener('resize', function() {
+            update_for_width_change();
+        });
+        // This needs to be done asynchronously for Safari to work.
+        setTimeout(function() {
+            unzoom();
+            update_for_width_change();
+            restore_state();
+        }, 0);
+    } else {
+        restore_state();
+    }
+}
+// event listeners
+window.addEventListener("click", function(e) {
+    var target = find_group(e.target);
+    if (target) {
+        if (target.nodeName == "a") {
+            if (e.ctrlKey === false) return;
+            e.preventDefault();
+        }
+        if (target.classList.contains("parent")) unzoom();
+        zoom(target);
+
+        // set parameters for zoom state
+        var el = target.querySelector("rect");
+        if (el && el.attributes && el.attributes.y && el.attributes["fg:x"]) {
+            var params = get_params()
+            params.x = el.attributes["fg:x"].value;
+            params.y = el.attributes.y.value;
+            history.replaceState(null, null, parse_params(params));
+        }
+    }
+    else if (e.target.id == "unzoom") {
+        unzoom();
+
+        // remove zoom state
+        var params = get_params();
+        if (params.x) delete params.x;
+        if (params.y) delete params.y;
+        history.replaceState(null, null, parse_params(params));
+    }
+    else if (e.target.id == "search") search_prompt();
+}, false)
+// mouse-over for info
+// show
+window.addEventListener("mouseover", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = nametype + " " + g_to_text(target);
+}, false)
+// clear
+window.addEventListener("mouseout", function(e) {
+    var target = find_group(e.target);
+    if (target) details.nodeValue = ' ';
+}, false)
+// ctrl-F for search
+window.addEventListener("keydown",function (e) {
+    if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+        e.preventDefault();
+        search_prompt();
+    }
+}, false)
+// functions
+function get_params() {
+    var params = {};
+    var paramsarr = window.location.search.substr(1).split('&');
+    for (var i = 0; i < paramsarr.length; ++i) {
+        var tmp = paramsarr[i].split("=");
+        if (!tmp[0] || !tmp[1]) continue;
+        params[tmp[0]]  = decodeURIComponent(tmp[1]);
+    }
+    return params;
+}
+function parse_params(params) {
+    var uri = "?";
+    for (var key in params) {
+        uri += key + '=' + encodeURIComponent(params[key]) + '&';
+    }
+    if (uri.slice(-1) == "&")
+        uri = uri.substring(0, uri.length - 1);
+    if (uri == '?')
+        uri = window.location.href.split('?')[0];
+    return uri;
+}
+function find_child(node, selector) {
+    var children = node.querySelectorAll(selector);
+    if (children.length) return children[0];
+    return;
+}
+function find_group(node) {
+    var parent = node.parentElement;
+    if (!parent) return;
+    if (parent.id == "frames") return node;
+    return find_group(parent);
+}
+function orig_save(e, attr, val) {
+    if (e.attributes["fg:orig_" + attr] != undefined) return;
+    if (e.attributes[attr] == undefined) return;
+    if (val == undefined) val = e.attributes[attr].value;
+    e.setAttribute("fg:orig_" + attr, val);
+}
+function orig_load(e, attr) {
+    if (e.attributes["fg:orig_"+attr] == undefined) return;
+    e.attributes[attr].value = e.attributes["fg:orig_" + attr].value;
+    e.removeAttribute("fg:orig_" + attr);
+}
+function g_to_text(e) {
+    var text = find_child(e, "title").firstChild.nodeValue;
+    return (text)
+}
+function g_to_func(e) {
+    var func = g_to_text(e);
+    // if there's any manipulation we want to do to the function
+    // name before it's searched, do it here before returning.
+    return (func);
+}
+function get_monospace_width(frames) {
+    // Given the id="frames" element, return the width of text characters if
+    // this is a monospace font, otherwise return 0.
+    text = find_child(frames.children[0], "text");
+    originalContent = text.textContent;
+    text.textContent = "!";
+    bangWidth = text.getComputedTextLength();
+    text.textContent = "W";
+    wWidth = text.getComputedTextLength();
+    text.textContent = originalContent;
+    if (bangWidth === wWidth) {
+        return bangWidth;
+    } else {
+        return 0;
+    }
+}
+function update_text_for_elements(elements) {
+    // In order to render quickly in the browser, you want to do one pass of
+    // reading attributes, and one pass of mutating attributes. See
+    // https://web.dev/avoid-large-complex-layouts-and-layout-thrashing/ for details.
+
+    // Fall back to inefficient calculation, if we're variable-width font.
+    // TODO This should be optimized somehow too.
+    if (known_font_width === 0) {
+        for (var i = 0; i < elements.length; i++) {
+            update_text(elements[i]);
+        }
+        return;
+    }
+
+    var textElemNewAttributes = [];
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var r = find_child(e, "rect");
+        var t = find_child(e, "text");
+        var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+        var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+        var newX = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+        // Smaller than this size won't fit anything
+        if (w < 2 * known_font_width) {
+            textElemNewAttributes.push([newX, ""]);
+            continue;
+        }
+
+        // Fit in full text width
+        if (txt.length * known_font_width < w) {
+            textElemNewAttributes.push([newX, txt]);
+            continue;
+        }
+
+        var substringLength = Math.floor(w / known_font_width) - 2;
+        if (truncate_text_right) {
+            // Truncate the right side of the text.
+            textElemNewAttributes.push([newX, txt.substring(0, substringLength) + ".."]);
+            continue;
+        } else {
+            // Truncate the left side of the text.
+            textElemNewAttributes.push([newX, ".." + txt.substring(txt.length - substringLength, txt.length)]);
+            continue;
+        }
+    }
+
+    console.assert(textElemNewAttributes.length === elements.length, "Resize failed, please file a bug at https://github.com/jonhoo/inferno/");
+
+    // Now that we know new textContent, set it all in one go so we don't refresh a bazillion times.
+    for (var i = 0; i < elements.length; i++) {
+        var e = elements[i];
+        var values = textElemNewAttributes[i];
+        var t = find_child(e, "text");
+        t.attributes.x.value = values[0];
+        t.textContent = values[1];
+    }
+}
+
+function update_text(e) {
+    var r = find_child(e, "rect");
+    var t = find_child(e, "text");
+    var w = parseFloat(r.attributes.width.value) * frames.attributes.width.value / 100 - 3;
+    var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+    t.attributes.x.value = format_percent((parseFloat(r.attributes.x.value) + (100 * 3 / frames.attributes.width.value)));
+
+    // Smaller than this size won't fit anything
+    if (w < 2 * fontsize * fontwidth) {
+        t.textContent = "";
+        return;
+    }
+    t.textContent = txt;
+    // Fit in full text width
+    if (t.getComputedTextLength() < w)
+        return;
+    if (truncate_text_right) {
+        // Truncate the right side of the text.
+        for (var x = txt.length - 2; x > 0; x--) {
+            if (t.getSubStringLength(0, x + 2) <= w) {
+                t.textContent = txt.substring(0, x) + "..";
+                return;
+            }
+        }
+    } else {
+        // Truncate the left side of the text.
+        for (var x = 2; x < txt.length; x++) {
+            if (t.getSubStringLength(x - 2, txt.length) <= w) {
+                t.textContent = ".." + txt.substring(x, txt.length);
+                return;
+            }
+        }
+    }
+    t.textContent = "";
+}
+// zoom
+function zoom_reset(e) {
+    if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * parseInt(e.attributes["fg:x"].value) / total_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / total_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_reset(c[i]);
+    }
+}
+function zoom_child(e, x, zoomed_width_samples) {
+    if (e.tagName == "text") {
+        var parent_x = parseFloat(find_child(e.parentNode, "rect[x]").attributes.x.value);
+        e.attributes.x.value = format_percent(parent_x + (100 * 3 / frames.attributes.width.value));
+    } else if (e.tagName == "rect") {
+        e.attributes.x.value = format_percent(100 * (parseInt(e.attributes["fg:x"].value) - x) / zoomed_width_samples);
+        e.attributes.width.value = format_percent(100 * parseInt(e.attributes["fg:w"].value) / zoomed_width_samples);
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_child(c[i], x, zoomed_width_samples);
+    }
+}
+function zoom_parent(e) {
+    if (e.attributes) {
+        if (e.attributes.x != undefined) {
+            e.attributes.x.value = "0.0%";
+        }
+        if (e.attributes.width != undefined) {
+            e.attributes.width.value = "100.0%";
+        }
+    }
+    if (e.childNodes == undefined) return;
+    for(var i = 0, c = e.childNodes; i < c.length; i++) {
+        zoom_parent(c[i]);
+    }
+}
+function zoom(node) {
+    var attr = find_child(node, "rect").attributes;
+    var width = parseInt(attr["fg:w"].value);
+    var xmin = parseInt(attr["fg:x"].value);
+    var xmax = xmin + width;
+    var ymin = parseFloat(attr.y.value);
+    unzoombtn.classList.remove("hide");
+    var el = frames.children;
+    var to_update_text = [];
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        var a = find_child(e, "rect").attributes;
+        var ex = parseInt(a["fg:x"].value);
+        var ew = parseInt(a["fg:w"].value);
+        // Is it an ancestor
+        if (!inverted) {
+            var upstack = parseFloat(a.y.value) > ymin;
+        } else {
+            var upstack = parseFloat(a.y.value) < ymin;
+        }
+        if (upstack) {
+            // Direct ancestor
+            if (ex <= xmin && (ex+ew) >= xmax) {
+                e.classList.add("parent");
+                zoom_parent(e);
+                to_update_text.push(e);
+            }
+            // not in current path
+            else
+                e.classList.add("hide");
+        }
+        // Children maybe
+        else {
+            // no common path
+            if (ex < xmin || ex >= xmax) {
+                e.classList.add("hide");
+            }
+            else {
+                zoom_child(e, xmin, width);
+                to_update_text.push(e);
+            }
+        }
+    }
+    update_text_for_elements(to_update_text);
+}
+function unzoom() {
+    unzoombtn.classList.add("hide");
+    var el = frames.children;
+    for(var i = 0; i < el.length; i++) {
+        el[i].classList.remove("parent");
+        el[i].classList.remove("hide");
+        zoom_reset(el[i]);
+    }
+    update_text_for_elements(el);
+}
+// search
+function reset_search() {
+    var el = document.querySelectorAll("#frames rect");
+    for (var i = 0; i < el.length; i++) {
+        orig_load(el[i], "fill")
+    }
+    var params = get_params();
+    delete params.s;
+    history.replaceState(null, null, parse_params(params));
+}
+function search_prompt() {
+    if (!searching) {
+        var term = prompt("Enter a search term (regexp " +
+            "allowed, eg: ^ext4_)", "");
+        if (term != null) {
+            search(term)
+        }
+    } else {
+        reset_search();
+        searching = 0;
+        searchbtn.classList.remove("show");
+        searchbtn.firstChild.nodeValue = "Search"
+        matchedtxt.classList.add("hide");
+        matchedtxt.firstChild.nodeValue = ""
+    }
+}
+function search(term) {
+    var re = new RegExp(term);
+    var el = frames.children;
+    var matches = new Object();
+    var maxwidth = 0;
+    for (var i = 0; i < el.length; i++) {
+        var e = el[i];
+        // Skip over frames which are either not visible, or below the zoomed-to frame
+        if (e.classList.contains("hide") || e.classList.contains("parent")) {
+            continue;
+        }
+        var func = g_to_func(e);
+        var rect = find_child(e, "rect");
+        if (func == null || rect == null)
+            continue;
+        // Save max width. Only works as we have a root frame
+        var w = parseInt(rect.attributes["fg:w"].value);
+        if (w > maxwidth)
+            maxwidth = w;
+        if (func.match(re)) {
+            // highlight
+            var x = parseInt(rect.attributes["fg:x"].value);
+            orig_save(rect, "fill");
+            rect.attributes.fill.value = searchcolor;
+            // remember matches
+            if (matches[x] == undefined) {
+                matches[x] = w;
+            } else {
+                if (w > matches[x]) {
+                    // overwrite with parent
+                    matches[x] = w;
+                }
+            }
+            searching = 1;
+        }
+    }
+    if (!searching)
+        return;
+    var params = get_params();
+    params.s = term;
+    history.replaceState(null, null, parse_params(params));
+
+    searchbtn.classList.add("show");
+    searchbtn.firstChild.nodeValue = "Reset Search";
+    // calculate percent matched, excluding vertical overlap
+    var count = 0;
+    var lastx = -1;
+    var lastw = 0;
+    var keys = Array();
+    for (k in matches) {
+        if (matches.hasOwnProperty(k))
+            keys.push(k);
+    }
+    // sort the matched frames by their x location
+    // ascending, then width descending
+    keys.sort(function(a, b){
+        return a - b;
+    });
+    // Step through frames saving only the biggest bottom-up frames
+    // thanks to the sort order. This relies on the tree property
+    // where children are always smaller than their parents.
+    for (var k in keys) {
+        var x = parseInt(keys[k]);
+        var w = matches[keys[k]];
+        if (x >= lastx + lastw) {
+            count += w;
+            lastx = x;
+            lastw = w;
+        }
+    }
+    // display matched percent
+    matchedtxt.classList.remove("hide");
+    var pct = 100 * count / maxwidth;
+    if (pct != 100) pct = pct.toFixed(1);
+    matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+}
+function format_percent(n) {
+    return n.toFixed(4) + "%";
+}
+]]></script><rect x="0" y="0" width="100%" height="426" fill="url(#background)"/><text id="title" fill="rgb(0,0,0)" x="50.0000%" y="24.00">py-spy record -o results/summary.svg --pid 15012 --duration 20</text><text id="details" fill="rgb(0,0,0)" x="10" y="40.00"> </text><text id="unzoom" class="hide" fill="rgb(0,0,0)" x="10" y="24.00">Reset Zoom</text><text id="search" fill="rgb(0,0,0)" x="1190" y="24.00">Search</text><text id="matched" fill="rgb(0,0,0)" x="1190" y="415.00"> </text><svg id="frames" x="10" width="1180" total_samples="3998"><g><title>Server.main_loop (uvicorn/server.py:248) (5 samples, 0.13%)</title><rect x="49.6998%" y="260" width="0.1251%" height="15" fill="rgb(227,0,7)" fg:x="1987" fg:w="5"/><text x="49.9498%" y="270.50"></text></g><g><title>Server.serve (uvicorn/server.py:90) (8 samples, 0.20%)</title><rect x="49.6998%" y="228" width="0.2001%" height="15" fill="rgb(217,0,24)" fg:x="1987" fg:w="8"/><text x="49.9498%" y="238.50"></text></g><g><title>Server._serve (uvicorn/server.py:107) (8 samples, 0.20%)</title><rect x="49.6998%" y="244" width="0.2001%" height="15" fill="rgb(221,193,54)" fg:x="1987" fg:w="8"/><text x="49.9498%" y="254.50"></text></g><g><title>&lt;module&gt; (uvicorn:7) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="68" width="50.0000%" height="15" fill="rgb(248,212,6)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="78.50">&lt;module&gt; (uvicorn:7)</text></g><g><title>Command.__call__ (click/core.py:1631) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="84" width="50.0000%" height="15" fill="rgb(208,68,35)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="94.50">Command.__call__ (click/core.py:1631)</text></g><g><title>Command.main (click/core.py:1552) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="100" width="50.0000%" height="15" fill="rgb(232,128,0)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="110.50">Command.main (click/core.py:1552)</text></g><g><title>Command.invoke (click/core.py:1415) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="116" width="50.0000%" height="15" fill="rgb(207,160,47)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="126.50">Command.invoke (click/core.py:1415)</text></g><g><title>Context.invoke (click/core.py:910) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="132" width="50.0000%" height="15" fill="rgb(228,23,34)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="142.50">Context.invoke (click/core.py:910)</text></g><g><title>main (uvicorn/main.py:448) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="148" width="50.0000%" height="15" fill="rgb(218,30,26)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="158.50">main (uvicorn/main.py:448)</text></g><g><title>run (uvicorn/main.py:632) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="164" width="50.0000%" height="15" fill="rgb(220,122,19)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="174.50">run (uvicorn/main.py:632)</text></g><g><title>Server.run (uvicorn/server.py:86) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="180" width="50.0000%" height="15" fill="rgb(250,228,42)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="190.50">Server.run (uvicorn/server.py:86)</text></g><g><title>run (asyncio/runners.py:204) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="196" width="50.0000%" height="15" fill="rgb(240,193,28)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="206.50">run (asyncio/runners.py:204)</text></g><g><title>Runner.run (asyncio/runners.py:127) (1,999 samples, 50.00%)</title><rect x="0.0000%" y="212" width="50.0000%" height="15" fill="rgb(216,20,37)" fg:x="0" fg:w="1999"/><text x="0.2500%" y="222.50">Runner.run (asyncio/runners.py:127)</text></g><g><title>WorkerThread.run (anyio/_backends/_asyncio.py:1089) (1,595 samples, 39.89%)</title><rect x="50.0000%" y="100" width="39.8949%" height="15" fill="rgb(206,188,39)" fg:x="1999" fg:w="1595"/><text x="50.2500%" y="110.50">WorkerThread.run (anyio/_backends/_asyncio.py:1089)</text></g><g><title>Queue.get (queue.py:199) (1,595 samples, 39.89%)</title><rect x="50.0000%" y="116" width="39.8949%" height="15" fill="rgb(217,207,13)" fg:x="1999" fg:w="1595"/><text x="50.2500%" y="126.50">Queue.get (queue.py:199)</text></g><g><title>Condition.wait (threading.py:369) (1,595 samples, 39.89%)</title><rect x="50.0000%" y="132" width="39.8949%" height="15" fill="rgb(231,73,38)" fg:x="1999" fg:w="1595"/><text x="50.2500%" y="142.50">Condition.wait (threading.py:369)</text></g><g><title>_AbstractORMCompileState.orm_execute_statement (sqlalchemy/orm/context.py:316) (24 samples, 0.60%)</title><rect x="90.2951%" y="228" width="0.6003%" height="15" fill="rgb(225,20,46)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="238.50"></text></g><g><title>Connection.execute (sqlalchemy/engine/base.py:1451) (24 samples, 0.60%)</title><rect x="90.2951%" y="244" width="0.6003%" height="15" fill="rgb(210,31,41)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="254.50"></text></g><g><title>ClauseElement._execute_on_connection (sqlalchemy/sql/elements.py:533) (24 samples, 0.60%)</title><rect x="90.2951%" y="260" width="0.6003%" height="15" fill="rgb(221,200,47)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="270.50"></text></g><g><title>Connection._execute_clauseelement (sqlalchemy/engine/base.py:1671) (24 samples, 0.60%)</title><rect x="90.2951%" y="276" width="0.6003%" height="15" fill="rgb(226,26,5)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="286.50"></text></g><g><title>Connection._execute_context (sqlalchemy/engine/base.py:1825) (24 samples, 0.60%)</title><rect x="90.2951%" y="292" width="0.6003%" height="15" fill="rgb(249,33,26)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="302.50"></text></g><g><title>Connection._exec_single_context (sqlalchemy/engine/base.py:1946) (24 samples, 0.60%)</title><rect x="90.2951%" y="308" width="0.6003%" height="15" fill="rgb(235,183,28)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="318.50"></text></g><g><title>DefaultDialect.do_execute (sqlalchemy/engine/default.py:1192) (24 samples, 0.60%)</title><rect x="90.2951%" y="324" width="0.6003%" height="15" fill="rgb(221,5,38)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="334.50"></text></g><g><title>Cursor.execute (psycopg/cursor.py:113) (24 samples, 0.60%)</title><rect x="90.2951%" y="340" width="0.6003%" height="15" fill="rgb(247,18,42)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="350.50"></text></g><g><title>Connection.wait (psycopg/connection.py:495) (24 samples, 0.60%)</title><rect x="90.2951%" y="356" width="0.6003%" height="15" fill="rgb(241,131,45)" fg:x="3610" fg:w="24"/><text x="90.5451%" y="366.50"></text></g><g><title>BaseCursor._execute_gen (psycopg/_cursor_base.py:206) (8 samples, 0.20%)</title><rect x="90.6953%" y="372" width="0.2001%" height="15" fill="rgb(249,31,29)" fg:x="3626" fg:w="8"/><text x="90.9453%" y="382.50"></text></g><g><title>BaseCursor._maybe_prepare_gen (psycopg/_cursor_base.py:312) (8 samples, 0.20%)</title><rect x="90.6953%" y="388" width="0.2001%" height="15" fill="rgb(225,111,53)" fg:x="3626" fg:w="8"/><text x="90.9453%" y="398.50"></text></g><g><title>Query._iter (sqlalchemy/orm/query.py:2921) (25 samples, 0.63%)</title><rect x="90.2951%" y="180" width="0.6253%" height="15" fill="rgb(238,160,17)" fg:x="3610" fg:w="25"/><text x="90.5451%" y="190.50"></text></g><g><title>Session.execute (sqlalchemy/orm/session.py:2473) (25 samples, 0.63%)</title><rect x="90.2951%" y="196" width="0.6253%" height="15" fill="rgb(214,148,48)" fg:x="3610" fg:w="25"/><text x="90.5451%" y="206.50"></text></g><g><title>Session._execute_internal (sqlalchemy/orm/session.py:2363) (25 samples, 0.63%)</title><rect x="90.2951%" y="212" width="0.6253%" height="15" fill="rgb(232,36,49)" fg:x="3610" fg:w="25"/><text x="90.5451%" y="222.50"></text></g><g><title>instances.&lt;locals&gt;.chunks (sqlalchemy/orm/loading.py:231) (8 samples, 0.20%)</title><rect x="90.9705%" y="228" width="0.2001%" height="15" fill="rgb(209,103,24)" fg:x="3637" fg:w="8"/><text x="91.2205%" y="238.50"></text></g><g><title>CursorResult._fetchall_impl (sqlalchemy/engine/cursor.py:2377) (8 samples, 0.20%)</title><rect x="90.9705%" y="244" width="0.2001%" height="15" fill="rgb(229,88,8)" fg:x="3637" fg:w="8"/><text x="91.2205%" y="254.50"></text></g><g><title>CursorFetchStrategy.fetchall (sqlalchemy/engine/cursor.py:1315) (8 samples, 0.20%)</title><rect x="90.9705%" y="260" width="0.2001%" height="15" fill="rgb(213,181,19)" fg:x="3637" fg:w="8"/><text x="91.2205%" y="270.50"></text></g><g><title>Cursor.fetchall (psycopg/cursor.py:282) (8 samples, 0.20%)</title><rect x="90.9705%" y="276" width="0.2001%" height="15" fill="rgb(254,191,54)" fg:x="3637" fg:w="8"/><text x="91.2205%" y="286.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1122) (4 samples, 0.10%)</title><rect x="91.1956%" y="244" width="0.1001%" height="15" fill="rgb(241,83,37)" fg:x="3646" fg:w="4"/><text x="91.4456%" y="254.50"></text></g><g><title>ClassManager.new_instance (sqlalchemy/orm/instrumentation.py:500) (4 samples, 0.10%)</title><rect x="91.1956%" y="260" width="0.1001%" height="15" fill="rgb(233,36,39)" fg:x="3646" fg:w="4"/><text x="91.4456%" y="270.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1153) (24 samples, 0.60%)</title><rect x="91.3457%" y="244" width="0.6003%" height="15" fill="rgb(226,3,54)" fg:x="3652" fg:w="24"/><text x="91.5957%" y="254.50"></text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1364) (20 samples, 0.50%)</title><rect x="91.4457%" y="260" width="0.5003%" height="15" fill="rgb(245,192,40)" fg:x="3656" fg:w="20"/><text x="91.6957%" y="270.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_new_row (sqlalchemy/orm/strategies.py:2941) (20 samples, 0.50%)</title><rect x="91.4457%" y="276" width="0.5003%" height="15" fill="rgb(238,167,29)" fg:x="3656" fg:w="20"/><text x="91.6957%" y="286.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1153) (16 samples, 0.40%)</title><rect x="91.5458%" y="292" width="0.4002%" height="15" fill="rgb(232,182,51)" fg:x="3660" fg:w="16"/><text x="91.7958%" y="302.50"></text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1364) (15 samples, 0.38%)</title><rect x="91.5708%" y="308" width="0.3752%" height="15" fill="rgb(231,60,39)" fg:x="3661" fg:w="15"/><text x="91.8208%" y="318.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_new_row (sqlalchemy/orm/strategies.py:2941) (15 samples, 0.38%)</title><rect x="91.5708%" y="324" width="0.3752%" height="15" fill="rgb(208,69,12)" fg:x="3661" fg:w="15"/><text x="91.8208%" y="334.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1153) (4 samples, 0.10%)</title><rect x="91.8459%" y="340" width="0.1001%" height="15" fill="rgb(235,93,37)" fg:x="3672" fg:w="4"/><text x="92.0959%" y="350.50"></text></g><g><title>build_summary (app/services.py:175) (67 samples, 1.68%)</title><rect x="90.2951%" y="148" width="1.6758%" height="15" fill="rgb(213,116,39)" fg:x="3610" fg:w="67"/><text x="90.5451%" y="158.50"></text></g><g><title>Query.all (sqlalchemy/orm/query.py:2768) (67 samples, 1.68%)</title><rect x="90.2951%" y="164" width="1.6758%" height="15" fill="rgb(222,207,29)" fg:x="3610" fg:w="67"/><text x="90.5451%" y="174.50"></text></g><g><title>ScalarResult.all (sqlalchemy/engine/result.py:1380) (42 samples, 1.05%)</title><rect x="90.9205%" y="180" width="1.0505%" height="15" fill="rgb(206,96,30)" fg:x="3635" fg:w="42"/><text x="91.1705%" y="190.50"></text></g><g><title>FilterResult._fetchall_impl (sqlalchemy/engine/result.py:1285) (42 samples, 1.05%)</title><rect x="90.9205%" y="196" width="1.0505%" height="15" fill="rgb(218,138,4)" fg:x="3635" fg:w="42"/><text x="91.1705%" y="206.50"></text></g><g><title>IteratorResult._fetchall_impl (sqlalchemy/engine/result.py:1896) (42 samples, 1.05%)</title><rect x="90.9205%" y="212" width="1.0505%" height="15" fill="rgb(250,191,14)" fg:x="3635" fg:w="42"/><text x="91.1705%" y="222.50"></text></g><g><title>instances.&lt;locals&gt;.chunks (sqlalchemy/orm/loading.py:235) (32 samples, 0.80%)</title><rect x="91.1706%" y="228" width="0.8004%" height="15" fill="rgb(239,60,40)" fg:x="3645" fg:w="32"/><text x="91.4206%" y="238.50"></text></g><g><title>Query._iter (sqlalchemy/orm/query.py:2921) (75 samples, 1.88%)</title><rect x="92.0210%" y="180" width="1.8759%" height="15" fill="rgb(206,27,48)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="190.50">Q..</text></g><g><title>Session.execute (sqlalchemy/orm/session.py:2473) (75 samples, 1.88%)</title><rect x="92.0210%" y="196" width="1.8759%" height="15" fill="rgb(225,35,8)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="206.50">S..</text></g><g><title>Session._execute_internal (sqlalchemy/orm/session.py:2363) (75 samples, 1.88%)</title><rect x="92.0210%" y="212" width="1.8759%" height="15" fill="rgb(250,213,24)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="222.50">S..</text></g><g><title>_AbstractORMCompileState.orm_execute_statement (sqlalchemy/orm/context.py:316) (75 samples, 1.88%)</title><rect x="92.0210%" y="228" width="1.8759%" height="15" fill="rgb(247,123,22)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="238.50">_..</text></g><g><title>Connection.execute (sqlalchemy/engine/base.py:1451) (75 samples, 1.88%)</title><rect x="92.0210%" y="244" width="1.8759%" height="15" fill="rgb(231,138,38)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="254.50">C..</text></g><g><title>ClauseElement._execute_on_connection (sqlalchemy/sql/elements.py:533) (75 samples, 1.88%)</title><rect x="92.0210%" y="260" width="1.8759%" height="15" fill="rgb(231,145,46)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="270.50">C..</text></g><g><title>Connection._execute_clauseelement (sqlalchemy/engine/base.py:1671) (75 samples, 1.88%)</title><rect x="92.0210%" y="276" width="1.8759%" height="15" fill="rgb(251,118,11)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="286.50">C..</text></g><g><title>Connection._execute_context (sqlalchemy/engine/base.py:1825) (75 samples, 1.88%)</title><rect x="92.0210%" y="292" width="1.8759%" height="15" fill="rgb(217,147,25)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="302.50">C..</text></g><g><title>Connection._exec_single_context (sqlalchemy/engine/base.py:1946) (75 samples, 1.88%)</title><rect x="92.0210%" y="308" width="1.8759%" height="15" fill="rgb(247,81,37)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="318.50">C..</text></g><g><title>DefaultDialect.do_execute (sqlalchemy/engine/default.py:1192) (75 samples, 1.88%)</title><rect x="92.0210%" y="324" width="1.8759%" height="15" fill="rgb(209,12,38)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="334.50">D..</text></g><g><title>Cursor.execute (psycopg/cursor.py:113) (75 samples, 1.88%)</title><rect x="92.0210%" y="340" width="1.8759%" height="15" fill="rgb(227,1,9)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="350.50">C..</text></g><g><title>Connection.wait (psycopg/connection.py:495) (75 samples, 1.88%)</title><rect x="92.0210%" y="356" width="1.8759%" height="15" fill="rgb(248,47,43)" fg:x="3679" fg:w="75"/><text x="92.2710%" y="366.50">C..</text></g><g><title>BaseCursor._execute_gen (psycopg/_cursor_base.py:206) (15 samples, 0.38%)</title><rect x="93.5218%" y="372" width="0.3752%" height="15" fill="rgb(221,10,30)" fg:x="3739" fg:w="15"/><text x="93.7718%" y="382.50"></text></g><g><title>BaseCursor._maybe_prepare_gen (psycopg/_cursor_base.py:312) (15 samples, 0.38%)</title><rect x="93.5218%" y="388" width="0.3752%" height="15" fill="rgb(210,229,1)" fg:x="3739" fg:w="15"/><text x="93.7718%" y="398.50"></text></g><g><title>instances.&lt;locals&gt;.chunks (sqlalchemy/orm/loading.py:231) (18 samples, 0.45%)</title><rect x="94.1221%" y="228" width="0.4502%" height="15" fill="rgb(222,148,37)" fg:x="3763" fg:w="18"/><text x="94.3721%" y="238.50"></text></g><g><title>CursorResult._fetchall_impl (sqlalchemy/engine/cursor.py:2377) (18 samples, 0.45%)</title><rect x="94.1221%" y="244" width="0.4502%" height="15" fill="rgb(234,67,33)" fg:x="3763" fg:w="18"/><text x="94.3721%" y="254.50"></text></g><g><title>CursorFetchStrategy.fetchall (sqlalchemy/engine/cursor.py:1315) (18 samples, 0.45%)</title><rect x="94.1221%" y="260" width="0.4502%" height="15" fill="rgb(247,98,35)" fg:x="3763" fg:w="18"/><text x="94.3721%" y="270.50"></text></g><g><title>Cursor.fetchall (psycopg/cursor.py:282) (18 samples, 0.45%)</title><rect x="94.1221%" y="276" width="0.4502%" height="15" fill="rgb(247,138,52)" fg:x="3763" fg:w="18"/><text x="94.3721%" y="286.50"></text></g><g><title>InstanceState.__init__ (sqlalchemy/orm/state.py:209) (9 samples, 0.23%)</title><rect x="94.7974%" y="292" width="0.2251%" height="15" fill="rgb(213,79,30)" fg:x="3790" fg:w="9"/><text x="95.0474%" y="302.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1122) (13 samples, 0.33%)</title><rect x="94.7224%" y="244" width="0.3252%" height="15" fill="rgb(246,177,23)" fg:x="3787" fg:w="13"/><text x="94.9724%" y="254.50"></text></g><g><title>ClassManager.new_instance (sqlalchemy/orm/instrumentation.py:500) (11 samples, 0.28%)</title><rect x="94.7724%" y="260" width="0.2751%" height="15" fill="rgb(230,62,27)" fg:x="3789" fg:w="11"/><text x="95.0224%" y="270.50"></text></g><g><title>__init__ (__init__) (10 samples, 0.25%)</title><rect x="94.7974%" y="276" width="0.2501%" height="15" fill="rgb(216,154,8)" fg:x="3790" fg:w="10"/><text x="95.0474%" y="286.50"></text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1352) (8 samples, 0.20%)</title><rect x="95.4227%" y="260" width="0.2001%" height="15" fill="rgb(244,35,45)" fg:x="3815" fg:w="8"/><text x="95.6727%" y="270.50"></text></g><g><title>_WeakInstanceDict.get (sqlalchemy/orm/identity.py:219) (30 samples, 0.75%)</title><rect x="95.7479%" y="308" width="0.7504%" height="15" fill="rgb(251,115,12)" fg:x="3828" fg:w="30"/><text x="95.9979%" y="318.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1094) (35 samples, 0.88%)</title><rect x="95.6978%" y="292" width="0.8754%" height="15" fill="rgb(240,54,50)" fg:x="3826" fg:w="35"/><text x="95.9478%" y="302.50"></text></g><g><title>ClassManager.new_instance (sqlalchemy/orm/instrumentation.py:500) (4 samples, 0.10%)</title><rect x="96.6983%" y="308" width="0.1001%" height="15" fill="rgb(233,84,52)" fg:x="3866" fg:w="4"/><text x="96.9483%" y="318.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1122) (7 samples, 0.18%)</title><rect x="96.6483%" y="292" width="0.1751%" height="15" fill="rgb(207,117,47)" fg:x="3864" fg:w="7"/><text x="96.8983%" y="302.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1124) (5 samples, 0.13%)</title><rect x="97.2736%" y="340" width="0.1251%" height="15" fill="rgb(249,43,39)" fg:x="3889" fg:w="5"/><text x="97.5236%" y="350.50"></text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1364) (19 samples, 0.48%)</title><rect x="97.0985%" y="308" width="0.4752%" height="15" fill="rgb(209,38,44)" fg:x="3882" fg:w="19"/><text x="97.3485%" y="318.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_new_row (sqlalchemy/orm/strategies.py:2941) (18 samples, 0.45%)</title><rect x="97.1236%" y="324" width="0.4502%" height="15" fill="rgb(236,212,23)" fg:x="3883" fg:w="18"/><text x="97.3736%" y="334.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1094) (4 samples, 0.10%)</title><rect x="97.6988%" y="340" width="0.1001%" height="15" fill="rgb(242,79,21)" fg:x="3906" fg:w="4"/><text x="97.9488%" y="350.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1153) (36 samples, 0.90%)</title><rect x="97.0235%" y="292" width="0.9005%" height="15" fill="rgb(211,96,35)" fg:x="3879" fg:w="36"/><text x="97.2735%" y="302.50"></text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1406) (12 samples, 0.30%)</title><rect x="97.6238%" y="308" width="0.3002%" height="15" fill="rgb(253,215,40)" fg:x="3903" fg:w="12"/><text x="97.8738%" y="318.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_existing_row (sqlalchemy/orm/strategies.py:2946) (12 samples, 0.30%)</title><rect x="97.6238%" y="324" width="0.3002%" height="15" fill="rgb(211,81,21)" fg:x="3903" fg:w="12"/><text x="97.8738%" y="334.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1094) (4 samples, 0.10%)</title><rect x="98.0990%" y="340" width="0.1001%" height="15" fill="rgb(208,190,38)" fg:x="3922" fg:w="4"/><text x="98.3490%" y="350.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1210) (15 samples, 0.38%)</title><rect x="97.9990%" y="292" width="0.3752%" height="15" fill="rgb(235,213,38)" fg:x="3918" fg:w="15"/><text x="98.2490%" y="302.50"></text></g><g><title>_populate_partial (sqlalchemy/orm/loading.py:1444) (12 samples, 0.30%)</title><rect x="98.0740%" y="308" width="0.3002%" height="15" fill="rgb(237,122,38)" fg:x="3921" fg:w="12"/><text x="98.3240%" y="318.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_exec (sqlalchemy/orm/strategies.py:2963) (12 samples, 0.30%)</title><rect x="98.0740%" y="324" width="0.3002%" height="15" fill="rgb(244,218,35)" fg:x="3921" fg:w="12"/><text x="98.3240%" y="334.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1153) (124 samples, 3.10%)</title><rect x="95.2976%" y="244" width="3.1016%" height="15" fill="rgb(240,68,47)" fg:x="3810" fg:w="124"/><text x="95.5476%" y="254.50">_in..</text></g><g><title>_populate_full (sqlalchemy/orm/loading.py:1364) (111 samples, 2.78%)</title><rect x="95.6228%" y="260" width="2.7764%" height="15" fill="rgb(210,16,53)" fg:x="3823" fg:w="111"/><text x="95.8728%" y="270.50">_p..</text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_new_row (sqlalchemy/orm/strategies.py:2941) (111 samples, 2.78%)</title><rect x="95.6228%" y="276" width="2.7764%" height="15" fill="rgb(235,124,12)" fg:x="3823" fg:w="111"/><text x="95.8728%" y="286.50">_J..</text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1202) (6 samples, 0.15%)</title><rect x="98.6493%" y="340" width="0.1501%" height="15" fill="rgb(224,169,11)" fg:x="3944" fg:w="6"/><text x="98.8993%" y="350.50"></text></g><g><title>InstanceState.unloaded (sqlalchemy/orm/state.py:869) (4 samples, 0.10%)</title><rect x="98.6993%" y="356" width="0.1001%" height="15" fill="rgb(250,166,2)" fg:x="3946" fg:w="4"/><text x="98.9493%" y="366.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1210) (11 samples, 0.28%)</title><rect x="98.5493%" y="292" width="0.2751%" height="15" fill="rgb(242,216,29)" fg:x="3940" fg:w="11"/><text x="98.7993%" y="302.50"></text></g><g><title>_populate_partial (sqlalchemy/orm/loading.py:1444) (9 samples, 0.23%)</title><rect x="98.5993%" y="308" width="0.2251%" height="15" fill="rgb(230,116,27)" fg:x="3942" fg:w="9"/><text x="98.8493%" y="318.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_exec (sqlalchemy/orm/strategies.py:2963) (9 samples, 0.23%)</title><rect x="98.5993%" y="324" width="0.2251%" height="15" fill="rgb(228,99,48)" fg:x="3942" fg:w="9"/><text x="98.8493%" y="334.50"></text></g><g><title>_instance_processor.&lt;locals&gt;._instance (sqlalchemy/orm/loading.py:1210) (17 samples, 0.43%)</title><rect x="98.4492%" y="244" width="0.4252%" height="15" fill="rgb(253,11,6)" fg:x="3936" fg:w="17"/><text x="98.6992%" y="254.50"></text></g><g><title>_populate_partial (sqlalchemy/orm/loading.py:1444) (17 samples, 0.43%)</title><rect x="98.4492%" y="260" width="0.4252%" height="15" fill="rgb(247,143,39)" fg:x="3936" fg:w="17"/><text x="98.6992%" y="270.50"></text></g><g><title>_JoinedLoader._create_scalar_loader.&lt;locals&gt;.load_scalar_from_joined_exec (sqlalchemy/orm/strategies.py:2963) (17 samples, 0.43%)</title><rect x="98.4492%" y="276" width="0.4252%" height="15" fill="rgb(236,97,10)" fg:x="3936" fg:w="17"/><text x="98.6992%" y="286.50"></text></g><g><title>IteratorResult._fetchall_impl (sqlalchemy/engine/result.py:1896) (195 samples, 4.88%)</title><rect x="94.0220%" y="212" width="4.8774%" height="15" fill="rgb(233,208,19)" fg:x="3759" fg:w="195"/><text x="94.2720%" y="222.50">Iterat..</text></g><g><title>instances.&lt;locals&gt;.chunks (sqlalchemy/orm/loading.py:235) (173 samples, 4.33%)</title><rect x="94.5723%" y="228" width="4.3272%" height="15" fill="rgb(216,164,2)" fg:x="3781" fg:w="173"/><text x="94.8223%" y="238.50">insta..</text></g><g><title>build_summary (app/services.py:189) (278 samples, 6.95%)</title><rect x="91.9710%" y="148" width="6.9535%" height="15" fill="rgb(220,129,5)" fg:x="3677" fg:w="278"/><text x="92.2210%" y="158.50">build_sum..</text></g><g><title>Query.all (sqlalchemy/orm/query.py:2768) (278 samples, 6.95%)</title><rect x="91.9710%" y="164" width="6.9535%" height="15" fill="rgb(242,17,10)" fg:x="3677" fg:w="278"/><text x="92.2210%" y="174.50">Query.all..</text></g><g><title>ScalarResult.all (sqlalchemy/engine/result.py:1380) (201 samples, 5.03%)</title><rect x="93.8969%" y="180" width="5.0275%" height="15" fill="rgb(242,107,0)" fg:x="3754" fg:w="201"/><text x="94.1469%" y="190.50">Scalar..</text></g><g><title>FilterResult._fetchall_impl (sqlalchemy/engine/result.py:1285) (196 samples, 4.90%)</title><rect x="94.0220%" y="196" width="4.9025%" height="15" fill="rgb(251,28,31)" fg:x="3759" fg:w="196"/><text x="94.2720%" y="206.50">Filter..</text></g><g><title>build_summary (app/services.py:194) (4 samples, 0.10%)</title><rect x="98.9245%" y="148" width="0.1001%" height="15" fill="rgb(233,223,10)" fg:x="3955" fg:w="4"/><text x="99.1745%" y="158.50"></text></g><g><title>build_summary (app/services.py:195) (10 samples, 0.25%)</title><rect x="99.0245%" y="148" width="0.2501%" height="15" fill="rgb(215,21,27)" fg:x="3959" fg:w="10"/><text x="99.2745%" y="158.50"></text></g><g><title>build_summary (app/services.py:197) (4 samples, 0.10%)</title><rect x="99.2996%" y="148" width="0.1001%" height="15" fill="rgb(232,23,21)" fg:x="3970" fg:w="4"/><text x="99.5496%" y="158.50"></text></g><g><title>InstrumentedAttribute.__get__ (sqlalchemy/orm/attributes.py:568) (5 samples, 0.13%)</title><rect x="99.5498%" y="164" width="0.1251%" height="15" fill="rgb(244,5,23)" fg:x="3980" fg:w="5"/><text x="99.7998%" y="174.50"></text></g><g><title>build_summary (app/services.py:198) (13 samples, 0.33%)</title><rect x="99.3997%" y="148" width="0.3252%" height="15" fill="rgb(226,81,46)" fg:x="3974" fg:w="13"/><text x="99.6497%" y="158.50"></text></g><g><title>_run_sync_endpoint (fastapi/telemetry/_api.py:244) (398 samples, 9.95%)</title><rect x="89.9200%" y="116" width="9.9550%" height="15" fill="rgb(247,70,30)" fg:x="3595" fg:w="398"/><text x="90.1700%" y="126.50">_run_sync_endp..</text></g><g><title>summary (app/routers/api.py:74) (398 samples, 9.95%)</title><rect x="89.9200%" y="132" width="9.9550%" height="15" fill="rgb(212,68,19)" fg:x="3595" fg:w="398"/><text x="90.1700%" y="142.50">summary (app/r..</text></g><g><title>build_summary (app/services.py:202) (5 samples, 0.13%)</title><rect x="99.7499%" y="148" width="0.1251%" height="15" fill="rgb(240,187,13)" fg:x="3988" fg:w="5"/><text x="99.9999%" y="158.50"></text></g><g><title>all (3,998 samples, 100%)</title><rect x="0.0000%" y="52" width="100.0000%" height="15" fill="rgb(223,113,26)" fg:x="0" fg:w="3998"/><text x="0.2500%" y="62.50"></text></g><g><title>Thread._bootstrap (threading.py:1044) (1,999 samples, 50.00%)</title><rect x="50.0000%" y="68" width="50.0000%" height="15" fill="rgb(206,192,2)" fg:x="1999" fg:w="1999"/><text x="50.2500%" y="78.50">Thread._bootstrap (threading.py:1044)</text></g><g><title>Thread._bootstrap_inner (threading.py:1082) (1,999 samples, 50.00%)</title><rect x="50.0000%" y="84" width="50.0000%" height="15" fill="rgb(241,108,4)" fg:x="1999" fg:w="1999"/><text x="50.2500%" y="94.50">Thread._bootstrap_inner (threading.py:1082)</text></g><g><title>WorkerThread.run (anyio/_backends/_asyncio.py:1100) (404 samples, 10.11%)</title><rect x="89.8949%" y="100" width="10.1051%" height="15" fill="rgb(247,173,49)" fg:x="3594" fg:w="404"/><text x="90.1449%" y="110.50">WorkerThread.ru..</text></g><g><title>get_current_user (app/auth.py:57) (5 samples, 0.13%)</title><rect x="99.8749%" y="116" width="0.1251%" height="15" fill="rgb(224,114,35)" fg:x="3993" fg:w="5"/><text x="100.1249%" y="126.50"></text></g><g><title>Session.get (sqlalchemy/orm/session.py:3845) (5 samples, 0.13%)</title><rect x="99.8749%" y="132" width="0.1251%" height="15" fill="rgb(245,159,27)" fg:x="3993" fg:w="5"/><text x="100.1249%" y="142.50"></text></g><g><title>Session._get_impl (sqlalchemy/orm/session.py:4032) (5 samples, 0.13%)</title><rect x="99.8749%" y="148" width="0.1251%" height="15" fill="rgb(245,172,44)" fg:x="3993" fg:w="5"/><text x="100.1249%" y="158.50"></text></g></svg></svg>

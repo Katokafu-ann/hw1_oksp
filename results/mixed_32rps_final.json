@@ -1,0 +1,148 @@
+{
+  "metrics": {
+    "http_req_duration": {
+      "min": 2.657,
+      "med": 13.495000000000001,
+      "max": 463.827,
+      "p(90)": 320.3809,
+      "p(95)": 329.52285,
+      "avg": 79.59905301455302
+    },
+    "http_req_failed": {
+      "passes": 0,
+      "fails": 962,
+      "value": 0
+    },
+    "http_req_tls_handshaking": {
+      "avg": 0,
+      "min": 0,
+      "med": 0,
+      "max": 0,
+      "p(90)": 0,
+      "p(95)": 0
+    },
+    "http_reqs": {
+      "count": 962,
+      "rate": 31.937888840476685
+    },
+    "http_req_connecting": {
+      "min": 0,
+      "med": 0,
+      "max": 0.325,
+      "p(90)": 0,
+      "p(95)": 0,
+      "avg": 0.0037390852390852387
+    },
+    "http_req_sending": {
+      "p(95)": 0.037949999999999956,
+      "avg": 0.024278586278586114,
+      "min": 0.006,
+      "med": 0.024,
+      "max": 0.145,
+      "p(90)": 0.033
+    },
+    "http_req_duration{expected_response:true}": {
+      "p(90)": 320.3809,
+      "p(95)": 329.52285,
+      "avg": 79.59905301455302,
+      "min": 2.657,
+      "med": 13.495000000000001,
+      "max": 463.827
+    },
+    "http_req_waiting": {
+      "min": 2.584,
+      "med": 13.3195,
+      "max": 463.672,
+      "p(90)": 320.3007,
+      "p(95)": 329.43135,
+      "avg": 79.4438087318086
+    },
+    "iterations": {
+      "count": 961,
+      "rate": 31.90468937182754
+    },
+    "vus": {
+      "value": 1,
+      "min": 0,
+      "max": 6
+    },
+    "vus_max": {
+      "min": 20,
+      "max": 20,
+      "value": 20
+    },
+    "http_req_receiving": {
+      "avg": 0.13096569646569658,
+      "min": 0.017,
+      "med": 0.115,
+      "max": 1.314,
+      "p(90)": 0.211,
+      "p(95)": 0.26994999999999997
+    },
+    "http_req_blocked": {
+      "med": 0.008,
+      "max": 3.875,
+      "p(90)": 0.012,
+      "p(95)": 0.014,
+      "avg": 0.016678794178794015,
+      "min": 0.001
+    },
+    "data_sent": {
+      "count": 156570,
+      "rate": 5198.0408063965015
+    },
+    "iteration_duration": {
+      "max": 464.062542,
+      "p(90)": 320.561583,
+      "p(95)": 329.659125,
+      "avg": 79.88195105411032,
+      "min": 2.72125,
+      "med": 13.734375
+    },
+    "data_received": {
+      "count": 10663452,
+      "rate": 354020.9403656536
+    },
+    "checks": {
+      "passes": 961,
+      "fails": 0,
+      "value": 1
+    }
+  },
+  "root_group": {
+    "id": "d41d8cd98f00b204e9800998ecf8427e",
+    "groups": {},
+    "checks": {
+      "loans list: status 200": {
+        "name": "loans list: status 200",
+        "path": "::loans list: status 200",
+        "id": "6516cbc0bd7baca7adc36ed389ca2212",
+        "passes": 392,
+        "fails": 0
+      },
+      "overdue loans: status 200": {
+        "name": "overdue loans: status 200",
+        "path": "::overdue loans: status 200",
+        "id": "24315840f62cff901bf3e06561acf886",
+        "passes": 209,
+        "fails": 0
+      },
+      "book search: status 200": {
+        "name": "book search: status 200",
+        "path": "::book search: status 200",
+        "id": "c622a0170378582160704f468b348da9",
+        "passes": 205,
+        "fails": 0
+      },
+      "loan details: status 200": {
+        "fails": 0,
+        "name": "loan details: status 200",
+        "path": "::loan details: status 200",
+        "id": "b0ae3ed4f42bce25158fc46920693511",
+        "passes": 155
+      }
+    },
+    "name": "",
+    "path": ""
+  }
+}

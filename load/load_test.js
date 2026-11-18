@@ -1,0 +1,86 @@
+
+import http from "k6/http";
+import { check } from "k6";
+const BASE_URL = __ENV.BASE_URL || "http://localhost:8081";
+
+const RATE = Number(__ENV.RATE || 1);
+
+export const options = {
+    scenarios: {
+        mixed_load: {
+            executor: "constant-arrival-rate",
+            rate: RATE,
+            timeUnit: "1s",
+            duration: DURATION,
+            preAllocatedVUs: 20,
+            maxVUs: 100,
+        },
+    },
+};
+
+export function setup() {
+    const response = http.post(
+        JSON.stringify({
+            username: "demo",
+            password: "demo",
+        }),
+        {
+            headers: {
+                "Content-Type": "application/json",
+            },
+        }
+    );
+
+    if (response.status !== 200) {
+        throw new Error(`Login failed: HTTP ${response.status}`);
+    }
+
+    return {
+        token: response.json("access_token"),
+    };
+}
+
+export default function (data) {
+    const params = {
+        headers: {
+            Authorization: `Bearer ${data.token}`,
+        },
+    };
+
+    const choice = Math.random();
+    let response;
+
+    if (choice < 0.40) {
+        response = http.get(
+            params
+        );
+        check(response, {
+            "loans list: status 200": (r) => r.status === 200,
+        });
+
+    } else if (choice < 0.65) {
+        response = http.get(
+            params
+        );
+        check(response, {
+            "overdue loans: status 200": (r) => r.status === 200,
+        });
+
+    } else if (choice < 0.85) {
+        response = http.get(
+            params
+        );
+        check(response, {
+            "book search: status 200": (r) => r.status === 200,
+        });
+
+    } else {
+        response = http.get(
+            params
+        );
+        check(response, {
+            "loan details: status 200": (r) => r.status === 200,
+        });
+    }
+}
+
