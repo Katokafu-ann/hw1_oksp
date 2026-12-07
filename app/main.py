@@ -2,7 +2,7 @@ import os
 import time
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, Request
+from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -127,15 +127,25 @@ def web_book_file(book_id: int, kind: FileKind, request: Request, db: Session = 
 
 
 @app.get("/summary", response_class=HTMLResponse)
-def summary_page(request: Request, db: Session = Depends(get_db)):
+def summary_page(
+    request: Request,
+    page: int = Query(1, ge=1, le=100_000_000),
+    db: Session = Depends(get_db),
+):
     user = require_web_user(request, db)
     if isinstance(user, RedirectResponse):
         return user
-    data = services.build_summary(db)
+    data = services.build_summary(db, page)
     return templates.TemplateResponse(
         request,
         "summary.html",
-        {"summary": data, "project": "anna_akulova"},
+        {
+            "summary": data,
+            "project": "anna_akulova",
+            "page": page,
+            "offset": (page - 1) * services.SUMMARY_PAGE_SIZE,
+            "has_next": page * services.SUMMARY_PAGE_SIZE < data["book_count"],
+        },
     )
 
 

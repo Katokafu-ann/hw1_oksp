@@ -143,3 +143,31 @@ def test_summary_requires_auth_and_returns_fields(client):
     assert "copies_on_hand" in body
     assert "overdue_on_hand" in body
     assert "popular_books" in body
+
+
+def test_summary_includes_books_without_loans_on_later_pages(client):
+    test_client, db, _ids = client
+    db.add_all(
+        [
+            Book(title=f"Без выдач {i:02}", author="Автор", isbn=f"ZERO-{i}", year=2020)
+            for i in range(10)
+        ]
+    )
+    db.commit()
+
+    headers = auth_headers(test_client)
+    first = test_client.get("/api/summary", headers=headers)
+    second = test_client.get("/api/summary?page=2", headers=headers)
+    assert first.status_code == second.status_code == 200
+    assert first.json()["total_loans"] == second.json()["total_loans"] == 1
+    assert len(first.json()["popular_books"]) == 10
+    last_book, = second.json()["popular_books"]
+    assert last_book["title"] == "Без выдач 09"
+    assert last_book["loan_count"] == 0
+
+    login = test_client.post("/login", data={"username": "demo", "password": "demo"})
+    assert login.status_code == 200
+    web_page = test_client.get("/summary?page=2")
+    assert web_page.status_code == 200
+    assert "Без выдач 09" in web_page.text
+    assert '<td>0</td>' in web_page.text

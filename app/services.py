@@ -166,7 +166,10 @@ def get_loan(db: Session, loan_id: int) -> Loan:
     return loan
 
 
-def build_summary(db: Session) -> dict:
+SUMMARY_PAGE_SIZE = 10
+
+
+def build_summary(db: Session, page: int = 1) -> dict:
     by_book = (
         select(
             Copy.book_id,
@@ -182,27 +185,29 @@ def build_summary(db: Session) -> dict:
         .group_by(Copy.book_id)
         .subquery()
     )
+    loan_count = func.coalesce(by_book.c.loan_count, 0)
+    title_order = Book.title if db.get_bind().dialect.name == "sqlite" else Book.title.collate("C")
     query = (
         select(
-            Book.id.label("book_id"), Book.title, Book.author, by_book.c.loan_count,
-            func.sum(by_book.c.on_hand).over().label("copies_on_hand"),
-            func.sum(by_book.c.overdue).over().label("overdue_on_hand"),
-            func.sum(by_book.c.loan_count).over().label("total_loans"),
-            func.sum(by_book.c.fines).over().label("total_fines"),
+            Book.id.label("book_id"), Book.title, Book.author, loan_count.label("loan_count"),
+            func.count(Book.id).over().label("book_count"),
+            func.coalesce(func.sum(by_book.c.on_hand).over(), 0).label("copies_on_hand"),
+            func.coalesce(func.sum(by_book.c.overdue).over(), 0).label("overdue_on_hand"),
+            func.coalesce(func.sum(by_book.c.loan_count).over(), 0).label("total_loans"),
+            func.coalesce(func.sum(by_book.c.fines).over(), 0).label("total_fines"),
         )
-        .join(by_book, Book.id == by_book.c.book_id)
-        .order_by(by_book.c.loan_count.desc(), Book.title.collate("C"), by_book.c.first_loan)
-        .limit(10)
+        .outerjoin(by_book, Book.id == by_book.c.book_id)
+        .order_by(loan_count.desc(), title_order, by_book.c.first_loan, Book.id)
+        .limit(SUMMARY_PAGE_SIZE)
+        .offset((page - 1) * SUMMARY_PAGE_SIZE)
     )
-    if db.get_bind().dialect.name == "sqlite":
-        query = query.order_by(None).order_by(
-            by_book.c.loan_count.desc(), Book.title, by_book.c.first_loan
-        )
     rows = db.execute(query).mappings().all()
+    if not rows and page > 1:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "summary page not found")
     return {
         **{
             name: int(rows[0][name]) if rows else 0
-            for name in ("copies_on_hand", "overdue_on_hand", "total_loans", "total_fines")
+            for name in ("copies_on_hand", "overdue_on_hand", "total_loans", "total_fines", "book_count")
         },
         "popular_books": [
             {name: row[name] for name in ("book_id", "title", "author", "loan_count")}

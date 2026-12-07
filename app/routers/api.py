@@ -71,8 +71,12 @@ def return_loan(
 
 
 @router.get("/summary", response_model=SummaryOut)
-def summary(db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
-    return services.build_summary(db)
+def summary(
+    page: int = Query(1, ge=1, le=100_000_000),
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    return services.build_summary(db, page)
 
 
 @router.get("/health")

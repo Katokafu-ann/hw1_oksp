@@ -22,7 +22,7 @@
   </div>
 </div>
 
-<h2>Книги, которые берут чаще прочих</h2>
+<h2>Книги по числу выдач</h2>
 <table>
   <thead>
     <tr><th>#</th><th>Книга</th><th>Автор</th><th>Выдач</th></tr>
@@ -30,7 +30,7 @@
   <tbody>
   {% for b in summary.popular_books %}
     <tr>
-      <td>{{ loop.index }}</td>
+      <td>{{ offset + loop.index }}</td>
       <td>{{ b.title }}</td>
       <td>{{ b.author }}</td>
       <td>{{ b.loan_count }}</td>
@@ -38,4 +38,9 @@
   {% endfor %}
   </tbody>
 </table>
+<nav aria-label="Страницы сводки">
+  {% if page > 1 %}<a href="/summary?page={{ page - 1 }}">← Назад</a>{% endif %}
+  <span>Страница {{ page }}</span>
+  {% if has_next %}<a href="/summary?page={{ page + 1 }}">Далее →</a>{% endif %}
+</nav>
 {% endblock %}
