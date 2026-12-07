@@ -4,6 +4,7 @@ import { check } from "k6";
 const BASE_URL = __ENV.BASE_URL || "http://localhost:8081";
 
 const RATE = Number(__ENV.RATE || 1);
+const DURATION = __ENV.DURATION || "30s";
 
 export const options = {
     scenarios: {
@@ -20,6 +21,7 @@ export const options = {
 
 export function setup() {
     const response = http.post(
+        `${BASE_URL}/api/auth/login`,
         JSON.stringify({
             username: "demo",
             password: "demo",
@@ -32,7 +34,7 @@ export function setup() {
     );
 
     if (response.status !== 200) {
-        throw new Error(`Login failed: HTTP ${response.status}`);
+        throw new Error(`Login failed: HTTP ${response.status}, body: ${response.body}`);
     }
 
     return {
@@ -52,6 +54,7 @@ export default function (data) {
 
     if (choice < 0.40) {
         response = http.get(
+            `${BASE_URL}/api/loans?page=1&size=20`,
             params
         );
         check(response, {
@@ -60,6 +63,7 @@ export default function (data) {
 
     } else if (choice < 0.65) {
         response = http.get(
+            `${BASE_URL}/api/loans?status=overdue`,
             params
         );
         check(response, {
@@ -68,6 +72,7 @@ export default function (data) {
 
     } else if (choice < 0.85) {
         response = http.get(
+            `${BASE_URL}/api/loans?q=${encodeURIComponent("книга")}`,
             params
         );
         check(response, {
@@ -76,6 +81,7 @@ export default function (data) {
 
     } else {
         response = http.get(
+            `${BASE_URL}/api/loans/1`,
             params
         );
         check(response, {
@@ -83,4 +89,3 @@ export default function (data) {
         });
     }
 }
-

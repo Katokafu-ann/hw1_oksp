@@ -6,12 +6,14 @@ from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.auth import create_token, get_current_user, verify_password
 from app.config import settings
 from app.db import get_db, init_schema
-from app.models import User
+from app.models import BookFile, User
+from app.book_files import FileKind, download_file
 from app.routers import api
 from app import services
 
@@ -106,11 +108,22 @@ def loan_card(loan_id: int, request: Request, db: Session = Depends(get_db)):
     if isinstance(user, RedirectResponse):
         return user
     loan = services.get_loan(db, loan_id)
+    file_kinds = db.scalars(
+        select(BookFile.kind).where(BookFile.book_id == loan.copy.book_id)
+    ).all()
     return templates.TemplateResponse(
         request,
         "loan_detail.html",
-        {"loan": loan, "project": "anna_akulova"},
+        {"loan": loan, "file_kinds": file_kinds, "project": "anna_akulova"},
     )
+
+
+@app.get("/books/{book_id}/files/{kind}")
+def web_book_file(book_id: int, kind: FileKind, request: Request, db: Session = Depends(get_db)):
+    user = require_web_user(request, db)
+    if isinstance(user, RedirectResponse):
+        return user
+    return download_file(db, book_id, kind)
 
 
 @app.get("/summary", response_class=HTMLResponse)

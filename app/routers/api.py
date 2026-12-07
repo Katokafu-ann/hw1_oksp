@@ -1,9 +1,10 @@
 from datetime import date
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, UploadFile
 from sqlalchemy.orm import Session
 
 from app.auth import create_token, get_current_user, hash_password, verify_password
+from app.book_files import FileKind, download_file, save_file
 from app.db import get_db
 from app.models import User
 from app.schemas import (
@@ -77,3 +78,20 @@ def summary(db: Session = Depends(get_db), _user: User = Depends(get_current_use
 @router.get("/health")
 def health():
     return {"status": "ok", "project": "anna_akulova"}
+
+
+@router.put("/books/{book_id}/files/{kind}")
+def put_book_file(
+    book_id: int, kind: FileKind, file: UploadFile,
+    db: Session = Depends(get_db), _user: User = Depends(get_current_user),
+):
+    record = save_file(db, book_id, kind, file)
+    return {"size_bytes": record.size_bytes, "sha256": record.sha256}
+
+
+@router.get("/books/{book_id}/files/{kind}")
+def get_book_file(
+    book_id: int, kind: FileKind,
+    db: Session = Depends(get_db), _user: User = Depends(get_current_user),
+):
+    return download_file(db, book_id, kind)

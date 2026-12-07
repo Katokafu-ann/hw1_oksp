@@ -1,7 +1,7 @@
 from datetime import date
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
 from app.business import (
@@ -167,44 +167,45 @@ def get_loan(db: Session, loan_id: int) -> Loan:
 
 
 def build_summary(db: Session) -> dict:
-    """Сводка считается по всем данным (прямолинейно — узкое место для замеров)."""
-    open_loans = (
-        db.query(Loan)
-        .options(joinedload(Loan.copy).joinedload(Copy.book))
-        .filter(Loan.returned_at.is_(None))
-        .all()
-    )
-
-    today = date.today()
-    copies_on_hand = len(open_loans)
-    overdue_on_hand = 0
-    for loan in open_loans:
-        if calculate_overdue(loan.due_at, None, today) > 0:
-            overdue_on_hand += 1
-
-    # Популярность книг: все выдачи, подсчёт в приложении
-    all_loans = (
-        db.query(Loan)
-        .options(joinedload(Loan.copy).joinedload(Copy.book))
-        .all()
-    )
-    counts: dict[int, dict] = {}
-    total_fines = 0
-    for loan in all_loans:
-        total_fines += loan.fine_amount
-        book = loan.copy.book
-        entry = counts.setdefault(
-            book.id,
-            {"book_id": book.id, "title": book.title, "author": book.author, "loan_count": 0},
+    by_book = (
+        select(
+            Copy.book_id,
+            func.count(Loan.id).label("loan_count"),
+            func.count(Loan.id).filter(Loan.returned_at.is_(None)).label("on_hand"),
+            func.count(Loan.id).filter(
+                Loan.returned_at.is_(None), Loan.due_at < date.today()
+            ).label("overdue"),
+            func.sum(Loan.fine_amount).label("fines"),
+            func.min(Loan.id).label("first_loan"),
         )
-        entry["loan_count"] += 1
-
-    popular = sorted(counts.values(), key=lambda x: (-x["loan_count"], x["title"]))[:10]
-
+        .join_from(Loan, Copy, Loan.copy_id == Copy.id)
+        .group_by(Copy.book_id)
+        .subquery()
+    )
+    query = (
+        select(
+            Book.id.label("book_id"), Book.title, Book.author, by_book.c.loan_count,
+            func.sum(by_book.c.on_hand).over().label("copies_on_hand"),
+            func.sum(by_book.c.overdue).over().label("overdue_on_hand"),
+            func.sum(by_book.c.loan_count).over().label("total_loans"),
+            func.sum(by_book.c.fines).over().label("total_fines"),
+        )
+        .join(by_book, Book.id == by_book.c.book_id)
+        .order_by(by_book.c.loan_count.desc(), Book.title.collate("C"), by_book.c.first_loan)
+        .limit(10)
+    )
+    if db.get_bind().dialect.name == "sqlite":
+        query = query.order_by(None).order_by(
+            by_book.c.loan_count.desc(), Book.title, by_book.c.first_loan
+        )
+    rows = db.execute(query).mappings().all()
     return {
-        "copies_on_hand": copies_on_hand,
-        "overdue_on_hand": overdue_on_hand,
-        "popular_books": popular,
-        "total_loans": len(all_loans),
-        "total_fines": total_fines,
+        **{
+            name: int(rows[0][name]) if rows else 0
+            for name in ("copies_on_hand", "overdue_on_hand", "total_loans", "total_fines")
+        },
+        "popular_books": [
+            {name: row[name] for name in ("book_id", "title", "author", "loan_count")}
+            for row in rows
+        ],
     }

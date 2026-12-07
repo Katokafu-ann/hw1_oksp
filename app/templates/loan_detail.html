@@ -13,6 +13,12 @@
   <p><strong>{{ loan.copy.book.title }}</strong> — {{ loan.copy.book.author }}</p>
   <p class="muted">ISBN {{ loan.copy.book.isbn }} · инв. № {{ loan.copy.inventory_number }} · статус экземпляра: {{ loan.copy.status }}</p>
   <p>{{ loan.copy.book.description }}</p>
+  {% if "cover" in file_kinds %}
+  <img src="/books/{{ loan.copy.book.id }}/files/cover" alt="Обложка книги" width="180">
+  {% endif %}
+  {% if "scan" in file_kinds %}
+  <p><a href="/books/{{ loan.copy.book.id }}/files/scan">Скачать скан документа (PDF)</a></p>
+  {% endif %}
 </div>
 
 <div class="card">

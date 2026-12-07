@@ -1,7 +1,7 @@
 import os
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, LargeBinary, Date, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config import settings
@@ -86,3 +86,19 @@ class Loan(Base):
 
     reader: Mapped["Reader"] = relationship(back_populates="loans")
     copy: Mapped["Copy"] = relationship(back_populates="loans")
+
+
+class BookFile(Base):
+    __tablename__ = "book_files"
+    __table_args__ = (
+        CheckConstraint("kind IN ('cover', 'scan')", name="book_file_kind"),
+        CheckConstraint("(payload IS NULL) <> (object_key IS NULL)", name="book_file_location"),
+        _table_args(),
+    )
+
+    book_id: Mapped[int] = mapped_column(ForeignKey(_fk("books")), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(5), primary_key=True)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    payload: Mapped[bytes | None] = mapped_column(LargeBinary)
+    object_key: Mapped[str | None] = mapped_column(String(160))

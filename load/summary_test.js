@@ -19,6 +19,7 @@ export const options = {
 
 export function setup() {
     const response = http.post(
+        `${BASE_URL}/api/auth/login`,
         JSON.stringify({
             username: "demo",
             password: "demo",
@@ -40,6 +41,7 @@ export function setup() {
 }
 
 export default function (data) {
+    const response = http.get(`${BASE_URL}/api/summary`, {
         headers: {
             Authorization: `Bearer ${data.token}`,
         },
